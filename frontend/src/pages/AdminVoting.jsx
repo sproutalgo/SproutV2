@@ -30,9 +30,15 @@ const toAlgo = (m) => (Number(m || 0) / MICRO).toLocaleString(undefined, { maxim
 //   tally_round= vote_close + TALLY_OFF     (tally may begin)
 // Compressed for testing; raise for the production two-week cadence. The contract
 // requires vote_open > current round, and vote_open < vote_close < tally_round.
-const OPEN_OFF = 50
-const CLOSE_OFF = 50
-const TALLY_OFF = 10
+// Round offsets. Algorand mainnet ≈ 2.8 s/round, so ~30,857 rounds/day, ~432,000/2 weeks.
+// Computed at 2.8 s (fastest plausible) so each real-world window is AT LEAST its target;
+// slightly slower blocks only lengthen it.
+//   OPEN_OFF  — registration window (base → vote_open): 3 hours ≈ 3,858 rounds
+//   CLOSE_OFF — voting window (vote_open → vote_close): 2 weeks ≈ 432,000 rounds
+//   TALLY_OFF — gap after close before tally (vote_close → tally_round): 2 weeks ≈ 432,000 rounds
+const OPEN_OFF = 3858
+const CLOSE_OFF = 432000
+const TALLY_OFF = 432000
 
 function b64ToBytes(b64) {
   const bin = atob(b64); const out = new Uint8Array(bin.length)
