@@ -38,7 +38,10 @@ export default function Fund() {
       body: 'Stake Sprout for voting weight, then vote on which ballot projects win funding.',
       to: '/fund/participate',
       cta: votingLive ? 'Vote now' : 'Stake & view ballot',
-      note: null,
+      // Show the "Open now" badge only while voting is actually live (vote_open ≤ round <
+      // vote_close). Unlike Nominate (always open), this tile's badge is phase-gated so it
+      // doesn't imply voting is open during the registration window or after it closes.
+      note: votingLive ? 'Open now' : null,
       live: votingLive,
     },
     {
