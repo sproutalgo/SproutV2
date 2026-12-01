@@ -57,6 +57,19 @@ export default function CycleStatus({ variant = 'strip', onData }) {
 
   const pool = fmtAlgo(status.poolMicro / 1_000_000)
 
+  // Countdown label. The 'nominating' phase covers two different situations:
+  //   • No epoch open yet (epochId 0): the community is genuinely nominating, and the
+  //     deadline (if any) is when nominations close → "Nominations close in …".
+  //   • An epoch IS open but we're before vote_open (the on-chain registration window):
+  //     nominations are finalized and the countdown is to voting opening → "Voting starts in …".
+  // Voting phase counts down to vote_close; everything else is a generic "Next".
+  const countdownLabel =
+    phase.key === 'voting'
+      ? 'Voting closes'
+      : phase.key === 'nominating'
+        ? (status.epochId > 0 ? 'Voting starts' : 'Nominations close')
+        : 'Next'
+
   if (variant === 'hero') {
     return (
       <div className="card" style={{ padding: 28, display: 'grid', gap: 18 }}>
@@ -64,7 +77,7 @@ export default function CycleStatus({ variant = 'strip', onData }) {
           <span className={`badge ${toneClass}`}><span className="badge-dot" />{phase.label}</span>
           {status.deadline && (
             <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-              {phase.key === 'voting' ? 'Voting closes' : phase.key === 'nominating' ? 'Nominations close' : 'Next'} in {status.deadline.label}
+              {countdownLabel} in {status.deadline.label}
             </span>
           )}
         </div>
@@ -99,7 +112,11 @@ export default function CycleStatus({ variant = 'strip', onData }) {
       </span>
       {status.deadline && (
         <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-          {phase.key === 'voting' ? 'closes' : 'next'} in {status.deadline.label}
+          {phase.key === 'voting'
+            ? 'closes'
+            : (phase.key === 'nominating' && status.epochId > 0)
+              ? 'voting opens'
+              : 'next'} in {status.deadline.label}
         </span>
       )}
       <span style={{ flex: 1 }} />
