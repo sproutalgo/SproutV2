@@ -656,7 +656,7 @@ export async function compileTeal(source) {
  * Close out an ASA holding entirely, sending the full balance to closeTo.
  */
 export async function buildAsaCloseTxn({ sender, asaId, closeTo }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, sender)
   return algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
     sender,
     receiver: closeTo,
@@ -671,7 +671,7 @@ export async function buildAsaCloseTxn({ sender, asaId, closeTo }) {
  * Opt into an ASA (required before an account can receive a given token).
  */
 export async function buildAsaOptInTxn({ sender, asaId }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, sender)
   return algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
     sender,
     receiver: sender,
@@ -686,7 +686,7 @@ export async function buildAsaOptInTxn({ sender, asaId }) {
  * WARNING: if contrib > 0, using this permanently forfeits the contribution.
  */
 export async function buildClearStateTxn({ sender, appId }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, sender)
   return algosdk.makeApplicationClearStateTxnFromObject({
     sender,
     suggestedParams: sp,

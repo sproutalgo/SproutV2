@@ -425,5 +425,31 @@ export async function signAndConfirmGroup(signTransactions, encodedTxns, confirm
   const result = await algodClient.sendRawTransaction(signed).do()
   const firstTxId = result.txid ?? result.txId
   if (!firstTxId) throw new Error('sendRawTransaction returned no txid: ' + JSON.stringify(result))
-  return waitForConfirmation(confirmTxId || firstTxId)
+
+  // confirmTxId is a PRE-SIGN txid of a specific group member (e.g. the ApplicationCreate
+  // that yields application-index). A post-quantum (Falcon) wallet may re-fee/regroup during
+  // signing, which changes that member's txid — so the pre-sign confirmTxId would poll a txn
+  // that never existed and report "could not find the transaction," even for a launch that
+  // succeeded. Recompute the intended member's txid from the SIGNED bytes: match it to the
+  // pre-sign confirmTxId by position (the signed array is in group order), falling back to
+  // the recomputed id of the same index, then to the network's first txid. txID() excludes
+  // the signature, so the recomputed id is correct for every scheme.
+  let confirmId = confirmTxId || firstTxId
+  try {
+    // Find which encoded member had the requested pre-sign txid, then read that index back
+    // from the signed group so a re-feed member resolves to its real on-chain id.
+    let idx = -1
+    for (let i = 0; i < encodedTxns.length; i++) {
+      try {
+        const u = algosdk.decodeUnsignedTransaction(encodedTxns[i])
+        if (u.txID() === confirmTxId) { idx = i; break }
+      } catch { /* skip */ }
+    }
+    if (idx >= 0 && signed[idx]) {
+      const d = algosdk.decodeSignedTransaction(signed[idx])
+      if (d?.txn) confirmId = d.txn.txID()
+    }
+  } catch { /* keep confirmId */ }
+
+  return waitForConfirmation(confirmId)
 }
