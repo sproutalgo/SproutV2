@@ -20,9 +20,46 @@ const HARVEST_BUFFER = 1_000_000              // must match the contract's HARVE
 const CONTRACT = new algosdk.ABIContract({ name: escrowArc56.name, methods: escrowArc56.methods })
 const TXN_ARG_TYPES = new Set(['pay', 'axfer', 'appl', 'keyreg', 'acfg', 'afrz'])
 
-async function getSp(fee = 1000) {
+// ── Post-quantum fee premium ───────────────────────────────────────────────────
+// A Falcon-1024 (pqsig) account pays a higher per-transaction minimum: the base fee
+// (1,000 µALGO) plus a Falcon contribution of 2× the base fee = 3,000 µALGO per signed
+// txn. Our flows set flat fees sized for Ed25519 (1,000, or 2,000 to cover an inner txn);
+// for a PQ signer every group member it signs would be UNDERPAID → the pool rejects the
+// group → waitForConfirmation polls a txid that was never accepted → "could not find the
+// transaction." We add the premium to each PQ-signed txn's flat fee, baked in BEFORE
+// assignGroupID (fee is part of the group hash, so it must be final before grouping).
+// Ed25519 senders get premium 0 — their fees are unchanged.
+const BASE_FEE = 1000
+const PQ_FEE_PREMIUM = 2 * BASE_FEE   // Falcon adds 2× base ⇒ 3,000 total minimum
+
+// Cache PQ-ness per address (only changes if the account rekeys to/from a PQ scheme).
+const _pqCache = new Map()
+async function isPostQuantumAccount(address) {
+  if (!address) return false
+  if (_pqCache.has(address)) return _pqCache.get(address)
+  let isPq = false
+  try {
+    const info = await algodClient.accountInformation(address).do()
+    const sigType = info?.['sig-type'] ?? info?.sigType ?? info?.['sigtype']
+    if (typeof sigType === 'string' && sigType.toLowerCase().includes('pq')) isPq = true
+    if (!isPq && (info?.['pq-scheme'] || info?.pqScheme || info?.pqsig)) isPq = true
+  } catch {
+    isPq = false   // can't tell → no premium; a genuine PQ miss fails loudly as "underpaid"
+  }
+  _pqCache.set(address, isPq)
+  return isPq
+}
+
+// Suggested params with a flat fee. Pass `sender` so PQ accounts get the Falcon premium
+// baked in here, before the caller groups the txns. Callers that omit `sender` keep the
+// Ed25519 behavior (no premium) — safe for any non-sender-specific use.
+async function getSp(fee = 1000, sender = null) {
   const sp = await algodClient.getTransactionParams().do()
-  return { ...sp, flatFee: true, fee }
+  let finalFee = fee
+  if (sender && await isPostQuantumAccount(sender)) {
+    finalFee = fee + PQ_FEE_PREMIUM
+  }
+  return { ...sp, flatFee: true, fee: finalFee }
 }
 
 function method(name) {
@@ -55,7 +92,19 @@ function appAddr() {
 async function signSend(signTransactions, txns, confirmTxId) {
   const signed = await signTransactions(txns.map(t => algosdk.encodeUnsignedTransaction(t)))
   await algodClient.sendRawTransaction(signed).do()
-  return algosdk.waitForConfirmation(algodClient, confirmTxId, 6)
+
+  // Derive the confirm txid from the SIGNED bytes rather than the pre-sign txn. A PQ
+  // wallet may re-fee/regroup during signing, which changes the txid — polling the
+  // pre-sign id would then "not find" a txn that actually confirmed. Reading it back
+  // from the signed transaction is correct for every scheme. confirmTxId points at the
+  // app call (the last group member); fall back to it if decode fails.
+  let txId = confirmTxId
+  try {
+    const decoded = algosdk.decodeSignedTransaction(signed[signed.length - 1])
+    if (decoded?.txn) txId = decoded.txn.txID()
+  } catch { /* keep confirmTxId */ }
+
+  return algosdk.waitForConfirmation(algodClient, txId, 10)
 }
 
 // ─── Opt-in ───────────────────────────────────────────────────────────────────
@@ -69,7 +118,7 @@ export async function isOptedIn(address) {
 // Opt the user into the Sprout ASA (0-amount self transfer). Required before deposit.
 export async function optInSprout({ signTransactions, address }) {
   if (await isOptedIn(address)) return false
-  const sp = await getSp()
+  const sp = await getSp(1000, address)
   const txn = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
     sender: address, receiver: address, assetIndex: SPROUT_ASA_ID, amount: 0, suggestedParams: sp,
   })
@@ -83,14 +132,14 @@ export async function deposit({ signTransactions, address, microAlgo }) {
   // Ensure opted in first (deposit asserts it on-chain).
   await optInSprout({ signTransactions, address })
 
-  const sp = await getSp()
+  const sp = await getSp(1000, address)
   const pay = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
     sender: address, receiver: appAddr(), amount: Number(microAlgo), suggestedParams: sp,
   })
   const m = method('deposit')
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
     sender: address,
-    suggestedParams: await getSp(2000), // covers the inner Sprout transfer (fee:0)
+    suggestedParams: await getSp(2000, address), // covers the inner Sprout transfer (fee:0); PQ premium added for Falcon senders
     appIndex: ESCROW_APP_ID,
     appArgs: buildAppArgs(m, []),           // no non-txn args; pay is the txn arg
     foreignAssets: [SPROUT_ASA_ID],
@@ -103,7 +152,7 @@ export async function deposit({ signTransactions, address, microAlgo }) {
 // ─── Withdraw — [AssetTransfer Sprout -> app][withdraw call], returns ALGO 1:1 ──
 
 export async function withdraw({ signTransactions, address, microSprout }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, address)
   const axfer = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
     sender: address, receiver: appAddr(), assetIndex: SPROUT_ASA_ID,
     amount: Number(microSprout), suggestedParams: sp,
@@ -111,7 +160,7 @@ export async function withdraw({ signTransactions, address, microSprout }) {
   const m = method('withdraw')
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
     sender: address,
-    suggestedParams: await getSp(2000), // covers the inner ALGO payment (fee:0)
+    suggestedParams: await getSp(2000, address), // covers the inner ALGO payment (fee:0); PQ premium added for Falcon senders
     appIndex: ESCROW_APP_ID,
     appArgs: buildAppArgs(m, []),
     foreignAssets: [SPROUT_ASA_ID],
@@ -172,7 +221,7 @@ export async function harvest({ signTransactions, address, poolAddress }) {
   const m = method('harvest')
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
     sender: address,
-    suggestedParams: await getSp(2000), // covers the inner payment (fee:0)
+    suggestedParams: await getSp(2000, address), // inner payment (fee:0); PQ premium added for Falcon senders
     appIndex: ESCROW_APP_ID,
     appArgs: buildAppArgs(m, []),
     foreignAssets: [SPROUT_ASA_ID],     // harvest reads the app's Sprout balance
