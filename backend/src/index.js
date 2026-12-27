@@ -97,9 +97,16 @@ app.use('/api/nominations', (req, res, next) => {
 })
 
 // ─── Header size guard ────────────────────────────────────────────────────────
-// A base64-encoded signed Algorand transaction is ~400 bytes at most.
-// Reject anything significantly larger to prevent memory exhaustion attacks.
-const MAX_SIGNED_TXN_HEADER_BYTES = 4096
+// Reject an oversized x-algo-signed-txn header to prevent memory-exhaustion attacks.
+// Size depends on the signature scheme:
+//   • Ed25519 / multisig  → a base64 signed txn is only ~400–1,000 bytes.
+//   • Falcon-1024 (pqsig) → post-quantum accounts carry a ~1,793-byte public key plus a
+//     ~1,230-byte signature, so the raw signed txn is ~3.2 KB and its base64 form ~4.3 KB —
+//     ABOVE the old 4,096 cap, which silently rejected every PQ auth with
+//     "header exceeds maximum allowed size". We raise the cap to 8 KiB: comfortably above a
+//     Falcon-1024 envelope (with headroom for hybrid/larger future schemes) while still far
+//     too small to be an exhaustion vector.
+const MAX_SIGNED_TXN_HEADER_BYTES = 8192
 app.use((req, res, next) => {
   const signedTxn = req.headers['x-algo-signed-txn']
   if (signedTxn && signedTxn.length > MAX_SIGNED_TXN_HEADER_BYTES) {
