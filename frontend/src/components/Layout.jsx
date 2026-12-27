@@ -37,7 +37,7 @@ export default function Layout({ children }) {
     if (wallets) {
       const active = wallets.find(w => w.isActive)
       if (active) await active.disconnect()
-      else { localStorage.removeItem('@txnlab/use-wallet:v3'); window.location.reload() }
+      else { localStorage.removeItem('@txnlab/use-wallet:v5'); window.location.reload() }
     }
     setDropdownOpen(false)
   }

@@ -8,13 +8,13 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@blockshake/defly-connect": "^1.2.1",
-    "@perawallet/connect": "^1.4.1",
-    "@txnlab/use-wallet": "^4.0.0",
-    "@txnlab/use-wallet-react": "^4.0.0",
+    "@galaxypay/use-wallet-lute": "^1.1.0",
+    "@perawallet/use-wallet-pera": "^1.0.0",
+    "@txnlab/use-wallet": "^5.4.3",
+    "@txnlab/use-wallet-defly": "^5.4.3",
+    "@txnlab/use-wallet-react": "^5.4.3",
     "@vercel/analytics": "^2.0.1",
-    "algosdk": "^3.0.0",
-    "lute-connect": "^1.7.0",
+    "algosdk": "^3.5.2",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-router-dom": "^7.9.1"

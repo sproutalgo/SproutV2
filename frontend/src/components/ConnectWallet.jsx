@@ -1,10 +1,12 @@
-import { useWallet, WalletId } from '@txnlab/use-wallet-react'
+import { useWallet } from '@txnlab/use-wallet-react'
 import Account from './Account'
 
 const ConnectWallet = ({ openModal, closeModal }) => {
   const { wallets, activeAddress } = useWallet()
 
-  const isKmd = (wallet) => wallet.id === WalletId.KMD
+  // v5 removed the WalletId enum; wallet ids remain the same plain strings, so match the
+  // KMD (LocalNet) wallet by its literal id instead of the enum.
+  const isKmd = (wallet) => wallet.id === 'kmd'
 
   if (!openModal) return null
 
@@ -66,7 +68,7 @@ const ConnectWallet = ({ openModal, closeModal }) => {
                   if (activeWallet) {
                     await activeWallet.disconnect()
                   } else {
-                    localStorage.removeItem('@txnlab/use-wallet:v3')
+                    localStorage.removeItem('@txnlab/use-wallet:v5')
                     window.location.reload()
                   }
                 }

@@ -1,37 +1,35 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { WalletProvider, WalletManager, NetworkId, WalletId } from '@txnlab/use-wallet-react'
+import { WalletProvider, WalletManager, NetworkId } from '@txnlab/use-wallet-react'
+import { pera } from '@perawallet/use-wallet-pera'
+import { defly } from '@txnlab/use-wallet-defly'
+import { lute } from '@galaxypay/use-wallet-lute'
 import { inject } from '@vercel/analytics'
 import App from './App'
 import './index.css'
 
 inject()
 
-// In use-wallet v4 the network key is `defaultNetwork` (NOT `network`). The old `network`
-// key was silently ignored, so the manager defaulted to 'testnet'.
+// use-wallet v5: wallet adapters are separate packages, configured as factory functions
+// instead of the old `{ id: WalletId.X, options }` entries. Options that used to live in
+// `options` are passed directly to each factory. The core no longer bundles the wallet
+// SDKs, so @perawallet/connect, @blockshake/defly-connect and lute-connect are gone from
+// package.json — the adapters bundle them. The v5 Pera/Lute adapters are what enable
+// Falcon-1024 (post-quantum) signing for Quantum Account users.
 //
-// resetNetwork: true forces the default network (mainnet) on EVERY page load, ignoring any
-// network persisted in localStorage. This is required because earlier builds persisted
-// "activeNetwork":"testnet" for users; without resetNetwork that stale value is restored on
-// load and overrides defaultNetwork — which is what kept Lute showing TestNet. Sprout is
-// mainnet-only, so always resetting to mainnet is the intended behavior.
+// Network: Sprout is mainnet-only. v5 renamed v4's `resetNetwork` to `persistNetwork` and
+// flipped the default — the app now starts on `defaultNetwork` on every load unless
+// persistNetwork is set. We leave persistNetwork OFF (its default), which gives exactly the
+// old `resetNetwork: true` behavior: always boot on mainnet, ignoring any stale persisted
+// network (the cause of Lute showing TestNet before). The persistence key also changed from
+// @txnlab/use-wallet:v4 to :v5, so users reconnect their wallet once after this upgrade.
 const walletManager = new WalletManager({
   wallets: [
-    {
-      id: WalletId.PERA,
-      options: { projectId: import.meta.env.VITE_WALLETCONNECT_PROJECT_ID },
-    },
-    {
-      id: WalletId.DEFLY,
-      options: { projectId: import.meta.env.VITE_WALLETCONNECT_PROJECT_ID },
-    },
-    {
-      id: WalletId.LUTE,
-      options: { siteName: 'Sprout' },
-    },
+    pera({ projectId: import.meta.env.VITE_WALLETCONNECT_PROJECT_ID }),
+    defly({ projectId: import.meta.env.VITE_WALLETCONNECT_PROJECT_ID }),
+    lute({ siteName: 'Sprout' }),
   ],
   defaultNetwork: NetworkId.MAINNET,
-  options: { resetNetwork: true },
 })
 
 ReactDOM.createRoot(document.getElementById('root')).render(
