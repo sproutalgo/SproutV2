@@ -91,20 +91,20 @@ function appAddr() {
 
 async function signSend(signTransactions, txns, confirmTxId) {
   const signed = await signTransactions(txns.map(t => algosdk.encodeUnsignedTransaction(t)))
-  await algodClient.sendRawTransaction(signed).do()
+  const sendResp = await algodClient.sendRawTransaction(signed).do()
 
-  // Derive the confirm txid from the SIGNED bytes rather than the pre-sign txn. A PQ
-  // wallet may re-fee/regroup during signing, which changes the txid — polling the
-  // pre-sign id would then "not find" a txn that actually confirmed. Reading it back
-  // from the signed transaction is correct for every scheme. confirmTxId points at the
-  // app call (the last group member); fall back to it if decode fails.
-  let txId = confirmTxId
-  try {
-    const decoded = algosdk.decodeSignedTransaction(signed[signed.length - 1])
-    if (decoded?.txn) txId = decoded.txn.txID()
-  } catch { /* keep confirmTxId */ }
+  // Use the txid the NETWORK assigned, not a client-recomputed one. A PQ (Falcon) wallet
+  // may re-fee/regroup the transaction during signing, which changes its txid; the
+  // pre-sign confirmTxId we built then points at a transaction that never existed, so
+  // waitForConfirmation reports "could not find the transaction" even though the real
+  // (re-feed) txn confirmed on-chain — exactly the symptom seen with 1 ALGO in / 1 SPROUT
+  // out but a "not found" error. sendRawTransaction's response carries the txid of what
+  // the node actually accepted (PostTransactionsResponse.txid), which is authoritative for
+  // every signature scheme. Fall back to confirmTxId only if the response lacks it.
+  const networkTxId =
+    sendResp?.txid ?? sendResp?.txId ?? sendResp?.['txId'] ?? sendResp?.['tx-id'] ?? confirmTxId
 
-  return algosdk.waitForConfirmation(algodClient, txId, 10)
+  return algosdk.waitForConfirmation(algodClient, networkTxId, 10)
 }
 
 // ─── Opt-in ───────────────────────────────────────────────────────────────────
