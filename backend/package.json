@@ -11,11 +11,12 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
-    "algosdk": "^3.0.0",
+    "algosdk": "^3.5.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "express-rate-limit": "^7.4.1",
+    "falcon-1024": "^0.2.0",
     "helmet": "^8.0.0",
     "multer": "^2.4.0",
     "node-cron": "^3.0.3",

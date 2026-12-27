@@ -1,9 +1,62 @@
 import algosdk from 'algosdk'
 import nacl from 'tweetnacl'
+import crypto from 'crypto'
+import { verifyCompressed as falconVerifyCompressed } from 'falcon-1024'
 import { ADMIN_ADDRESS, algodClient, getCurrentRound, fetchAccountCached } from '../utils/algorand.js'
 
 // Alias so the verification reads naturally.
 const fetchAccount = fetchAccountCached
+
+// ── Post-quantum (Falcon-1024) address derivation ──────────────────────────────
+// A native PQ account's address is NOT an Ed25519 key — it is a hash of the scheme,
+// a one-byte salt, and the Falcon public key:
+//     address = base32( h || checksum ),  h = SHA512-256("PQA" || scheme || salt || pk)
+// where `scheme` is the ASCII bytes of the scheme id ("f1" for Falcon-1024) and the
+// checksum is the last 4 bytes of SHA512-256(h) — the same checksum/base32 encoding
+// every Algorand address uses. We derive it ourselves and require it to equal the
+// claimed sender, because verifying the Falcon signature ALONE is not enough: one
+// public key can produce up to 256 different addresses (one per salt), so a valid
+// keypair must not be allowed to authenticate for an address it doesn't derive. The
+// salt therefore MUST come from the pqsig envelope — never assume the canonical salt.
+function sha512_256(bytes) {
+  return new Uint8Array(crypto.createHash('sha512-256').update(bytes).digest())
+}
+
+function pqAddressFromParts(schemeBytes, saltByte, pkBytes) {
+  const prefix = new TextEncoder().encode('PQA')
+  const buf = new Uint8Array(prefix.length + schemeBytes.length + 1 + pkBytes.length)
+  let o = 0
+  buf.set(prefix, o); o += prefix.length
+  buf.set(schemeBytes, o); o += schemeBytes.length
+  buf[o] = saltByte; o += 1
+  buf.set(pkBytes, o)
+  const pubHash = sha512_256(buf)          // 32-byte address public-hash
+  // algosdk.encodeAddress appends the standard 4-byte checksum and base32-encodes,
+  // exactly as for an Ed25519 address — the 32-byte input is the only thing that
+  // differs between account types.
+  return algosdk.encodeAddress(pubHash)
+}
+
+// Coerce a msgpack-decoded field (Uint8Array | Buffer | number[]) to a Uint8Array.
+function toU8(v) {
+  if (v == null) return null
+  if (v instanceof Uint8Array) return v
+  if (Array.isArray(v)) return Uint8Array.from(v)
+  if (v.buffer) return new Uint8Array(v.buffer, v.byteOffset ?? 0, v.byteLength ?? v.length)
+  return null
+}
+
+// True when the raw signed-txn msgpack carries a top-level `pqsig` (a native
+// post-quantum account). Used only to pick the PQ branch when the typed decoder
+// (which drops pqsig) has left neither stxn.sig nor stxn.msig. Never throws.
+function hasPqsig(signedBytes) {
+  try {
+    const raw = algosdk.msgpackRawDecode(signedBytes)
+    return raw instanceof Map ? raw.has('pqsig') : Object.prototype.hasOwnProperty.call(raw, 'pqsig')
+  } catch {
+    return false
+  }
+}
 
 /**
  * Verify a dummy auth transaction signed by an Algorand wallet.
@@ -124,9 +177,69 @@ export async function verifyAuthTransaction({ address, signedTxnB64, firstValid,
         console.warn(`[auth] multisig threshold not met for ${senderAddrEarly}: ${validCount}/${threshold}`)
         return { ok: false, reason: 'Multisig signature threshold not met' }
       }
+    } else if (hasPqsig(sigBytes)) {
+      // ── Post-quantum (native Falcon-1024) account ──────────────────────────────
+      // algosdk's typed decodeSignedTransaction (v3.5.2) models only sig/msig/lsig and
+      // SILENTLY DROPS the pqsig field, so stxn.sig and stxn.msig are both absent here.
+      // We re-decode the RAW signed-txn msgpack to pull out the pqsig envelope ourselves.
+      // On the wire pqsig is a map with: sch (scheme id, "f1" = Falcon-1024), slt (1-byte
+      // salt), pk (~1793-byte Falcon public key), sig (~1.2 KB compressed signature).
+      const raw = algosdk.msgpackRawDecode(sigBytes)
+      const pq = raw instanceof Map ? raw.get('pqsig') : raw.pqsig
+      const pqGet = (k) => (pq instanceof Map ? pq.get(k) : pq?.[k])
+
+      const schRaw = pqGet('sch')
+      const sltRaw = pqGet('slt')
+      const pkRaw  = toU8(pqGet('pk'))
+      const sigRaw = toU8(pqGet('sig'))
+
+      // Scheme: only Falcon-1024 ("f1") is enabled on mainnet. Reject anything else.
+      const schemeBytes = toU8(schRaw) ?? (typeof schRaw === 'string' ? new TextEncoder().encode(schRaw) : null)
+      const schemeStr = schemeBytes ? new TextDecoder().decode(schemeBytes) : ''
+      if (schemeStr !== 'f1') {
+        return { ok: false, reason: `Unsupported post-quantum scheme "${schemeStr}" (only Falcon-1024 "f1" is supported)` }
+      }
+      if (!pkRaw || !sigRaw) {
+        return { ok: false, reason: 'Malformed pqsig (missing public key or signature)' }
+      }
+      // Salt is a single byte; msgpack may hand it back as a number or a 1-byte buffer.
+      let saltByte
+      if (typeof sltRaw === 'number') saltByte = sltRaw & 0xff
+      else { const s = toU8(sltRaw); saltByte = (s && s.length >= 1) ? s[0] : 0 }
+
+      // 1) The pqsig's public key must actually derive the claimed sender address. One
+      //    Falcon key can map to up to 256 addresses (one per salt), so verifying the
+      //    signature alone would let any valid keypair impersonate a PQ address — we
+      //    recompute address = SHA512-256("PQA" || "f1" || salt || pk) from the pqsig's
+      //    OWN salt (never the canonical salt) and require it to equal senderAddrEarly.
+      let derivedAddr
+      try {
+        derivedAddr = pqAddressFromParts(schemeBytes, saltByte, pkRaw)
+      } catch (e) {
+        return { ok: false, reason: `PQ address derivation failed: ${e.message}` }
+      }
+      if (derivedAddr !== senderAddrEarly) {
+        console.warn(`[auth] pqsig pk/salt does not derive sender: derived=${derivedAddr} sender=${senderAddrEarly}`)
+        return { ok: false, reason: 'Post-quantum public key does not match sender address' }
+      }
+
+      // 2) Verify the Falcon signature over the SAME bytes every scheme signs:
+      //    "TX" || msgpack(txn) (= toVerify, already built above). falcon-1024's
+      //    verifyCompressed THROWS on an invalid/malformed signature rather than
+      //    returning false, so treat any throw as a failed verification.
+      let pqValid = false
+      try {
+        pqValid = falconVerifyCompressed(pkRaw, sigRaw, toVerify) === true
+      } catch (e) {
+        console.warn(`[auth] Falcon verify threw for ${senderAddrEarly}: ${e.message}`)
+        pqValid = false
+      }
+      if (!pqValid) {
+        return { ok: false, reason: 'Post-quantum (Falcon) signature invalid' }
+      }
     } else {
       // Logic-sig or no signature — not supported for wallet auth.
-      return { ok: false, reason: 'Unsupported signature type (expected single or multisig)' }
+      return { ok: false, reason: 'Unsupported signature type (expected single, multisig, or post-quantum)' }
     }
 
     // 2. rekeyTo must be absent or zero (prevent rekeying via auth txn)
