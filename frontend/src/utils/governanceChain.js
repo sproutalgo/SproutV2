@@ -7,6 +7,7 @@
 
 import algosdk from 'algosdk'
 import { algodClient } from './algorand'
+import { getSpForSender } from './pqFees'
 import govArc56 from '../../../contracts/Governance.arc56.json'
 
 const GOV_APP_ID    = Number(import.meta.env.VITE_GOV_APP_ID || 0)
@@ -15,9 +16,11 @@ const SPROUT_ASA_ID = Number(import.meta.env.VITE_SPROUT_ASA_ID || 0)
 const CONTRACT = new algosdk.ABIContract({ name: govArc56.name, methods: govArc56.methods })
 const TXN_ARG_TYPES = new Set(['pay', 'axfer', 'appl', 'keyreg', 'acfg', 'afrz'])
 
-async function getSp(fee = 1000) {
-  const sp = await algodClient.getTransactionParams().do()
-  return { ...sp, flatFee: true, fee }
+// Suggested params with a flat fee. Pass `sender` for user actions so Falcon (PQ) accounts
+// get the required fee premium baked in before grouping; omit it (admin calls) for the
+// plain Ed25519 fee. Delegates to the shared pqFees helper.
+async function getSp(fee = 1000, sender = null) {
+  return getSpForSender(fee, sender)
 }
 function method(name) { return CONTRACT.getMethodByName(name) }
 function buildAppArgs(m, nonTxnArgs) {
@@ -38,8 +41,14 @@ function appAddr() { return algosdk.getApplicationAddress(GOV_APP_ID) }
 
 async function signSend(signTransactions, txns, confirmTxId) {
   const signed = await signTransactions(txns.map(t => algosdk.encodeUnsignedTransaction(t)))
-  await algodClient.sendRawTransaction(signed).do()
-  return algosdk.waitForConfirmation(algodClient, confirmTxId, 6)
+  const sendResp = await algodClient.sendRawTransaction(signed).do()
+  // Wait on the txid the NETWORK assigned, not a pre-sign one. A PQ (Falcon) wallet may
+  // re-fee/regroup during signing, which changes the txid — polling the pre-sign id would
+  // then report "could not find the transaction" even though the txn confirmed. The send
+  // response carries the accepted txn's id, authoritative for every scheme.
+  const networkTxId =
+    sendResp?.txid ?? sendResp?.txId ?? sendResp?.['tx-id'] ?? confirmTxId
+  return algosdk.waitForConfirmation(algodClient, networkTxId, 10)
 }
 
 // ── staking (voters) ──────────────────────────────────────────────────────────
@@ -51,14 +60,14 @@ export async function isOptedIn(address) {
 }
 
 export async function stake({ signTransactions, address, microSprout }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, address)
   const axfer = algosdk.makeAssetTransferTxnWithSuggestedParamsFromObject({
     sender: address, receiver: appAddr(), assetIndex: SPROUT_ASA_ID,
     amount: Number(microSprout), suggestedParams: sp,
   })
   const m = method('stake')
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
-    sender: address, suggestedParams: await getSp(1000),
+    sender: address, suggestedParams: await getSp(1000, address),
     appIndex: GOV_APP_ID, appArgs: buildAppArgs(m, []),
     foreignAssets: [SPROUT_ASA_ID],
     // stake writes the caller's voter box — it must be declared.
@@ -77,7 +86,7 @@ export async function unstake({ signTransactions, address, microSprout, votedCan
     boxes.push({ appIndex: GOV_APP_ID, name: boxName('c:', uint64Bytes(votedCandidateId)) })
   }
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
-    sender: address, suggestedParams: await getSp(2000), // inner transfer back
+    sender: address, suggestedParams: await getSp(2000, address), // inner transfer back
     appIndex: GOV_APP_ID, appArgs: buildAppArgs(m, [BigInt(microSprout)]),
     foreignAssets: [SPROUT_ASA_ID],
     boxes,
@@ -101,7 +110,7 @@ export async function vote({ signTransactions, address, candidateId, prevCandida
     boxes.push({ appIndex: GOV_APP_ID, name: boxName('c:', uint64Bytes(prevCandidateId)) })
   }
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
-    sender: address, suggestedParams: await getSp(1000),
+    sender: address, suggestedParams: await getSp(1000, address),
     appIndex: GOV_APP_ID,
     appArgs: buildAppArgs(m, [BigInt(candidateId)]),
     boxes,

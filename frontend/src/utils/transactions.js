@@ -1,5 +1,6 @@
 import algosdk from 'algosdk'
 import { algodClient } from './algorand'
+import { getSpForSender, withPqFee } from './pqFees'
 import arc56 from '../../../contracts/Crowdfund.arc56.json'
 
 /**
@@ -40,9 +41,11 @@ const SCHEMA = {
 const enc = new TextEncoder()
 
 /** Suggested params with flat fee */
-async function getSp(fee = 1000) {
-  const sp = await algodClient.getTransactionParams().do()
-  return { ...sp, flatFee: true, fee }
+// Pass `sender` for user/creator actions so a Falcon (post-quantum) account gets the
+// required fee premium baked in before grouping; omit it (admin-only builders) for the
+// plain Ed25519 fee. Delegates to the shared pqFees helper.
+async function getSp(fee = 1000, sender = null) {
+  return getSpForSender(fee, sender)
 }
 
 /** Look up a method's selector + ABI arg types from the ARC-56 spec. */
@@ -98,7 +101,7 @@ export async function buildCreateAppTxnGroup({
   algoPerBundle,
   durationDays,
 }) {
-  const sp   = await getSp()
+  const sp   = await getSp(1000, sender)
   const days = Number(durationDays)
 
   // Listing fee: 0.001% of goal per day = goal × days / 100,000, min 10 ALGO.
@@ -164,7 +167,7 @@ export async function buildCreateAppTxnGroup({
  * resolves.
  */
 export async function buildAppOptInAsaTxn({ sender, appId, asaId }) {
-  const sp = await getSp(2000)
+  const sp = await getSp(2000, sender)
   const m  = method('app_opt_in_asa')
   const appArgs = buildAppArgs(m, [BigInt(asaId)])
   return algosdk.makeApplicationNoOpTxnFromObject({
@@ -234,7 +237,11 @@ export async function buildAppOptInAsaTxn({ sender, appId, asaId }) {
  * opt-in). Flat per-transaction — no cross-transaction pooling assumptions.
  */
 export async function buildSetupPrepGroup({ sender, appId, asaId }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, sender)
+  // sp.fee already includes the Falcon premium for PQ senders (0 for Ed25519). The members
+  // below set their fee inline, so derive the extra and add it so each stays correctly
+  // priced for a PQ account without overriding the premium back to the base fee.
+  const pqExtra = Number(sp.fee) - 1000
   const appAddress = algosdk.getApplicationAddress(Number(appId))
 
   // ── Read live on-chain state for the app account ─────────────────────────────
@@ -285,7 +292,7 @@ export async function buildSetupPrepGroup({ sender, appId, asaId }) {
       sender,
       receiver: appAddress,
       amount: shortfall,
-      suggestedParams: { ...sp, flatFee: true, fee: 1000 },
+      suggestedParams: { ...sp, flatFee: true, fee: 1000 + pqExtra },
     }))
   }
 
@@ -294,7 +301,7 @@ export async function buildSetupPrepGroup({ sender, appId, asaId }) {
     const mOpt = method('optin')
     txns.push(algosdk.makeApplicationOptInTxnFromObject({
       sender,
-      suggestedParams: { ...sp, flatFee: true, fee: 1000 },
+      suggestedParams: { ...sp, flatFee: true, fee: 1000 + pqExtra },
       appIndex: Number(appId),
       appArgs: buildAppArgs(mOpt, []),
     }))
@@ -305,7 +312,7 @@ export async function buildSetupPrepGroup({ sender, appId, asaId }) {
     const mAsa = method('app_opt_in_asa')
     txns.push(algosdk.makeApplicationNoOpTxnFromObject({
       sender,
-      suggestedParams: { ...sp, flatFee: true, fee: 2000 }, // covers inner ASA opt-in
+      suggestedParams: { ...sp, flatFee: true, fee: 2000 + pqExtra }, // covers inner ASA opt-in
       appIndex: Number(appId),
       appArgs: buildAppArgs(mAsa, [BigInt(asaId)]),
       foreignAssets: [Number(asaId)],
@@ -337,7 +344,7 @@ export async function buildSetupPrepGroup({ sender, appId, asaId }) {
  * inner transaction in setup anymore.
  */
 export async function buildSetupGroup({ sender, appId, asaId, goalMicroAlgos, tokensPerBundle, algoPerBundle, asaDecimals, appAddress }) {
-  const sp      = await getSp()
+  const sp      = await getSp(1000, sender)
 
   // Must match the contract's pool_needed (floor-to-whole-tokens, then scale):
   //   whole = floor(goal * tpb / (apb * 1e6));  pool = whole * 10^decimals
@@ -376,7 +383,7 @@ export async function buildSetupGroup({ sender, appId, asaId, goalMicroAlgos, to
 
 /** Opt-in transaction (investor opts into the app) */
 export async function buildOptInTxn({ sender, appId }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, sender)
   const m  = method('optin')
   return algosdk.makeApplicationOptInTxnFromObject({
     sender,
@@ -392,7 +399,7 @@ export async function buildOptInTxn({ sender, appId }) {
  *   [1] AppCall "contribute"
  */
 export async function buildContributeGroup({ sender, appId, appAddress, amountMicroAlgos }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, sender)
 
   const payTxn = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
     sender,
@@ -421,7 +428,7 @@ export async function buildContributeGroup({ sender, appId, appAddress, amountMi
  * REQUIREMENT: investor must be opted into asa_id before calling.
  */
 export async function buildFinalizeTxn({ sender, appId, asaId }) {
-  const sp = await getSp(2000)
+  const sp = await getSp(2000, sender)
   const m  = method('finalize')
   return algosdk.makeApplicationNoOpTxnFromObject({
     sender,
@@ -439,7 +446,7 @@ export async function buildFinalizeTxn({ sender, appId, asaId }) {
  * Fee: 2000 covers 1 inner Payment (fee:0 → caller-pooled).
  */
 export async function buildCreatorClaimTxn({ sender, appId }) {
-  const sp = await getSp(2000)
+  const sp = await getSp(2000, sender)
   const m  = method('creator_claim')
   return algosdk.makeApplicationNoOpTxnFromObject({
     sender,
@@ -475,7 +482,7 @@ export async function buildAdminFeeClaimTxn({ sender, appId }) {
  * Fee: 2000 covers 1 inner Payment (fee:0 → caller-pooled).
  */
 export async function buildRefundTxn({ sender, appId }) {
-  const sp = await getSp(2000)
+  const sp = await getSp(2000, sender)
   const m  = method('refund')
   return algosdk.makeApplicationNoOpTxnFromObject({
     sender,
@@ -494,7 +501,7 @@ export async function buildRefundTxn({ sender, appId }) {
  * After this call asa_id == 0, satisfying admin_claim's precondition.
  */
 export async function buildCreatorReclaimAsaTxn({ sender, appId, asaId }) {
-  const sp = await getSp(2000)
+  const sp = await getSp(2000, sender)
   const m  = method('creator_reclaim_asa')
   return algosdk.makeApplicationNoOpTxnFromObject({
     sender,
@@ -697,10 +704,10 @@ export async function buildClearStateTxn({ sender, appId }) {
 export async function buildAsaCreateTxn({
   sender, assetName, unitName, total, decimals,
 }) {
-  const sp = await getSp()
+  const sp = await getSp(1000, sender)   // sp.fee already includes the Falcon premium for PQ senders
   return algosdk.makeAssetCreateTxnWithSuggestedParamsFromObject({
     sender,
-    suggestedParams: { ...sp, flatFee: true, fee: 1000 },
+    suggestedParams: sp,
     defaultFrozen: false,
     unitName:      String(unitName).slice(0, 8).toUpperCase(),
     assetName:     String(assetName).slice(0, 32),

@@ -3,6 +3,7 @@ import { useNavigate, useLocation, Link } from 'react-router-dom'
 import { useWallet } from '@txnlab/use-wallet-react'
 import algosdk from 'algosdk'
 import { algodClient, signAndSend } from '../utils/algorand'
+import { getSpForSender } from '../utils/pqFees'
 import { registerProject, fetchProjectMeta } from '../utils/api'
 import { useToast } from '../context/ToastContext'
 import { Icon, Cover, categoryHue } from '../components/UI'
@@ -119,12 +120,14 @@ export default function DonationSetup() {
       setDepositAlgo(shortfall / 1_000_000)
 
       if (shortfall > 0) {
-        const sp = await algodClient.getTransactionParams().do()
+        // getSpForSender adds the Falcon fee premium when the creator is a post-quantum
+        // account (0 extra for Ed25519), so a PQ creator's funding payment isn't underpaid.
+        const sp = await getSpForSender(1000, activeAddress)
         const fundTxn = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
           sender: activeAddress,
           receiver: appAddress,
           amount: shortfall,
-          suggestedParams: { ...sp, flatFee: true, fee: 1000 },
+          suggestedParams: sp,
         })
         await signAndSendTxns(fundTxn)
       }
