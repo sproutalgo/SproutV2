@@ -90,7 +90,37 @@ function appAddr() {
 }
 
 async function signSend(signTransactions, txns, confirmTxId) {
+  // ── TEMP DIAGNOSTIC (remove after fixing the harvest fee issue) ─────────────────
+  // Logs each txn's fee + group id BEFORE signing and AFTER the wallet returns the
+  // signed bytes, so we can see exactly what Pera changed. Look for "[fee-debug]".
+  try {
+    console.log('[fee-debug] BEFORE sign:', txns.map((t, i) => ({
+      i,
+      type: t.type,
+      fee: Number(t.fee),
+      flatFee: t.flatFee,
+      group: t.group ? btoa(String.fromCharCode(...t.group)) : null,
+    })))
+  } catch (e) { console.log('[fee-debug] before-log failed', e?.message) }
+
   const signed = await signTransactions(txns.map(t => algosdk.encodeUnsignedTransaction(t)))
+
+  try {
+    console.log('[fee-debug] AFTER sign:', signed.map((s, i) => {
+      try {
+        const d = algosdk.decodeSignedTransaction(s)
+        return {
+          i,
+          fee: Number(d.txn.fee),
+          group: d.txn.group ? btoa(String.fromCharCode(...d.txn.group)) : null,
+          txid: d.txn.txID(),
+          sig: d.sig ? 'sig' : (d.msig ? 'msig' : (d.lsig ? 'lsig' : 'pqsig/none')),
+        }
+      } catch (e) { return { i, decodeError: e?.message } }
+    }))
+  } catch (e) { console.log('[fee-debug] after-log failed', e?.message) }
+  // ── END TEMP DIAGNOSTIC ─────────────────────────────────────────────────────────
+
   const sendResp = await algodClient.sendRawTransaction(signed).do()
 
   // Use the txid the NETWORK assigned, not a client-recomputed one. A PQ (Falcon) wallet
