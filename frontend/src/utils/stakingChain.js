@@ -218,16 +218,35 @@ export async function harvest({ signTransactions, address, poolAddress }) {
     || await fetchPoolAddress()
   if (!pool) throw new Error('Could not determine pool address')
 
+  // Harvest issues ONE inner payment (to the pool), so the group must carry fee for
+  // 2 group members + 1 inner = 3 × base. A lone app call can't reliably hold that pooled
+  // fee: Pera (and some others) re-derive the fee on a SINGLE transaction at sign time and
+  // floor it, dropping the extra that the inner payment needs — the chain then rejects with
+  // "group fee 0.0A too small ... for 1 inner transactions." Making harvest a 2-member group
+  // with a 0-ALGO self-payment that carries the pooled fee fixes it: wallets preserve each
+  // member's fee in a group, and fee pooling lets the self-pay cover the app call's inner txn.
   const m = method('harvest')
+  // The fee carrier holds the WHOLE group's pooled fee so the app call can be 0. Sizing:
+  //   • Ed25519: 2 group members + 1 inner = 3 × base = 3000.
+  //   • PQ (Falcon): each signed member needs the 3000 Falcon minimum, so 2 signed members
+  //     + 1 inner = 2×3000 + 1000 = 7000. getSp(baseFee, sender) only adds ONE premium, so
+  //     add a second premium here to cover both PQ-signed members.
+  const sp0base = await getSp(3000, address)      // Ed25519: 3000; PQ: 5000
+  const pqExtra = Number(sp0base.fee) - 3000       // 0 for Ed25519, 2000 for PQ
+  const sp0 = { ...sp0base, flatFee: true, fee: 3000 + 2 * pqExtra } // Ed25519 3000; PQ 7000
+  const feeCarrier = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
+    sender: address, receiver: address, amount: 0, suggestedParams: sp0,
+  })
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
     sender: address,
-    suggestedParams: await getSp(2000, address), // inner payment (fee:0); PQ premium added for Falcon senders
+    suggestedParams: { ...sp0, flatFee: true, fee: 0 }, // fee pooled from feeCarrier
     appIndex: ESCROW_APP_ID,
     appArgs: buildAppArgs(m, []),
     foreignAssets: [SPROUT_ASA_ID],     // harvest reads the app's Sprout balance
     accounts: [pool],                   // harvest pays the pool via inner payment
   })
-  return signSend(signTransactions, [appCall], appCall.txID())
+  algosdk.assignGroupID([feeCarrier, appCall])
+  return signSend(signTransactions, [feeCarrier, appCall], appCall.txID())
 }
 
 // ─── Consensus participation — go_online / go_offline (admin) ─────────────────
@@ -298,14 +317,25 @@ export async function goOnline({
 }
 
 export async function goOffline({ signTransactions, address }) {
+  // Like harvest, go_offline issues one inner txn (the keyreg), so it needs pooled fee for
+  // 2 group members + 1 inner. A lone app call can be fee-floored by the wallet at sign time
+  // (Pera), dropping the inner's fee. Carry the pooled fee on a 0-ALGO self-payment grouped
+  // with the app call. (Admin flow; sender is the admin wallet.)
   const m = method('go_offline')
+  const sp0base = await getSp(3000, address)
+  const pqExtra = Number(sp0base.fee) - 3000
+  const sp0 = { ...sp0base, flatFee: true, fee: 3000 + 2 * pqExtra }
+  const feeCarrier = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
+    sender: address, receiver: address, amount: 0, suggestedParams: sp0,
+  })
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
     sender: address,
-    suggestedParams: await getSp(2000), // covers the inner (empty) KeyRegistration
+    suggestedParams: { ...sp0, flatFee: true, fee: 0 }, // fee pooled from feeCarrier
     appIndex: ESCROW_APP_ID,
     appArgs: buildAppArgs(m, []),
   })
-  return signSend(signTransactions, [appCall], appCall.txID())
+  algosdk.assignGroupID([feeCarrier, appCall])
+  return signSend(signTransactions, [feeCarrier, appCall], appCall.txID())
 }
 
 // ─── Reads ──────────────────────────────────────────────────────────────────
