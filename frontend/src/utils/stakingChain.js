@@ -218,18 +218,20 @@ export async function harvest({ signTransactions, address, poolAddress }) {
     || await fetchPoolAddress()
   if (!pool) throw new Error('Could not determine pool address')
 
-  // Harvest issues ONE inner payment (to the pool). On algod 5.1+ (go-algorand #6708) a
-  // payment-only inner transaction's fee is NOT covered by fee pooled from a sibling txn —
-  // it must be covered by the APP CALL's OWN fee. So the app call carries fee for itself +
-  // its inner payment, set directly as a FLAT fee on the single transaction (no group, no
-  // fee-carrier — those don't help because the pool can't reach the inner txn).
-  //   • Ed25519: (1 self + 1 inner) × 1000 = 2000.
-  //   • PQ (Falcon): the app call is Falcon-signed → 3000 minimum for itself + 1000 inner
-  //     = 4000. getSp(2000, address) gives 2000 (Ed25519) or 4000 (PQ, +2000 premium).
+  // Harvest emits up to TWO inner payments: the 10% admin-fee payment (whenever admin_cut
+  // rounds > 0) AND the pool payment. Both inner txns set fee=0 and rely on the app call's
+  // fee covering them — and on algod 5.1+ (go-algorand #6708) an inner payment's fee must
+  // come from the APP CALL's OWN fee, not pooled from a sibling. So the app call must carry
+  // fee for 1 self + 2 inner = 3 × base. (Undersizing to 2000 covered only ONE inner, which
+  // is exactly why a harvest with a nonzero admin fee failed with "group fee too small for
+  // 1 inner transactions" — the second inner payment had nothing to draw.)
+  //   • Ed25519: (1 self + 2 inner) × 1000 = 3000.
+  //   • PQ (Falcon): 3000 (Falcon self minimum) + 2×1000 inner = 5000.
+  // getSp(3000, address) yields 3000 (Ed25519) or 5000 (PQ, +2000 premium) — both correct.
   const m = method('harvest')
   const appCall = algosdk.makeApplicationNoOpTxnFromObject({
     sender: address,
-    suggestedParams: await getSp(2000, address), // 2000 Ed25519 / 4000 PQ — covers self + inner
+    suggestedParams: await getSp(3000, address), // 3000 Ed25519 / 5000 PQ — covers self + 2 inner
     appIndex: ESCROW_APP_ID,
     appArgs: buildAppArgs(m, []),
     foreignAssets: [SPROUT_ASA_ID],     // harvest reads the app's Sprout balance
